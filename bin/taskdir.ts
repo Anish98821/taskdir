@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 
 import { isTaskToolCommand, runInit, runMcp, runTaskCli, runWeb } from "./cli.ts";
 
-const VERSION = "0.9.2";
+const VERSION = "0.10.0";
 
 function printHelp(): void {
   process.stdout.write(

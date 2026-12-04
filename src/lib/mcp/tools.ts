@@ -7,14 +7,19 @@ import {
   type Agent,
   type Provider,
 } from "../agents.ts";
+import path from "node:path";
 import {
   appendToFile,
+  copyFileIntoTask,
   createFile,
   createTask,
   deleteFile,
   getTask,
+  INLINE_FILES,
+  listTaskFiles,
   listTasks,
   PRIORITIES,
+  readTaskFile,
   renameFile,
   STATUSES,
   updateMeta,
@@ -24,9 +29,26 @@ import {
   type Status,
 } from "../tasks-core.ts";
 import { readModesConfig, readStrategy } from "../modes.ts";
+import { projectRoot } from "../project-root.ts";
+import { formatSize, isInlineableImage } from "../tasks/file-kind.ts";
 
-function text(s: string) {
+type ToolContent =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+const MAX_TEXT_BYTES = 256 * 1024;
+const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function text(s: string): { content: ToolContent[] } {
   return { content: [{ type: "text", text: s }] };
+}
+
+// Files with no known text extension (e.g. "Dockerfile", "notes") are still
+// returned as text when they decode cleanly: no NUL bytes in the first 8 KB.
+function looksLikeText(data: Buffer): boolean {
+  const head = data.subarray(0, 8192);
+  if (head.includes(0)) return false;
+  return !head.toString("utf8").includes("�");
 }
 
 function str(v: unknown): string | undefined {
@@ -52,7 +74,7 @@ export const TOOLS = [
   },
   {
     name: "get_task",
-    description: "Return all markdown files for a task, concatenated. If the task's mode has a strategy defined, it is appended — follow it when working the task.",
+    description: "Return a task: its meta, its folder path, the full text of context.md and plan.md, and a list of every other file in the folder (other markdown, images, logs, PDFs, …) — open those with read_file when relevant. If the task's mode has a strategy defined, it is appended — follow it when working the task.",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" } },
@@ -135,8 +157,46 @@ export const TOOLS = [
     },
   },
   {
+    name: "list_files",
+    description: "List every file and folder in a task folder (markdown and attachments such as images, logs, PDFs) with kind, MIME type, size and absolute path.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_file",
+    description: "Read one file from a task folder. Text files (markdown, logs, JSON, code, …) return their contents; PNG/JPEG/GIF/WebP images return the image itself; other binaries return their path so you can open them another way.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        filename: { type: "string" },
+      },
+      required: ["id", "filename"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "add_file",
+    description: "Copy a file from disk into a task folder, e.g. a screenshot, log or generated artifact to attach to the task. A relative source_path resolves from the current directory (CLI) or the project root (MCP). Fails if the name is taken unless overwrite is true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        source_path: { type: "string", description: "file to copy (absolute, or relative: see above)" },
+        filename: { type: "string", description: "name inside the task folder (default: the source file's name)" },
+        overwrite: { type: "boolean", description: "replace an existing file of the same name" },
+      },
+      required: ["id", "source_path"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "rename_file",
-    description: "Rename a markdown file within a task folder.",
+    description: "Rename a file within a task folder (markdown or attachment).",
     inputSchema: {
       type: "object",
       properties: {
@@ -150,7 +210,7 @@ export const TOOLS = [
   },
   {
     name: "delete_file",
-    description: "Delete a markdown file from a task folder.",
+    description: "Delete a file from a task folder (markdown or attachment).",
     inputSchema: {
       type: "object",
       properties: {
@@ -228,16 +288,92 @@ export async function callTool(name: string, args: Record<string, unknown>) {
       if (!id) throw new Error("id required");
       const task = await getTask(id);
       if (!task) throw new Error(`task not found: ${id}`);
-      const concat = task.files
+      const inline = (INLINE_FILES as readonly string[]);
+      // context.md, then plan.md, inlined in full.
+      const inlined = inline
+        .map((name) => task.files.find((f) => f.name === name))
+        .filter((f): f is NonNullable<typeof f> => f !== undefined)
         .map((f) => `## ${f.name}\n\n${f.content}`)
         .join("\n\n");
+      // Everything else is listed, so the agent can open it on demand.
+      const others = [
+        ...task.files
+          .filter((f) => !inline.includes(f.name))
+          .map((f) => ({
+            label: f.name,
+            note: `markdown, ${formatSize(Buffer.byteLength(f.content, "utf8"))}${f.content.trim() ? "" : ", empty"}`,
+          })),
+        ...task.attachments.map((a) => ({
+          label: a.kind === "folder" ? `${a.name}/` : a.name,
+          note: a.kind === "folder" ? "folder" : `${a.kind}, ${formatSize(a.size)}`,
+        })),
+      ];
+      const othersBlock = others.length
+        ? `## other files\n\nNot inlined. Open with \`read_file\` (id, filename) or read them from the folder above.\n\n${others
+            .map((o) => `- ${o.label} (${o.note})`)
+            .join("\n")}`
+        : "";
       const route = task.meta.agent ? `agent: ${task.meta.agent}` : "";
-      const header = `# ${task.meta.title}\n\nid: ${task.id}\nstatus: ${task.status}\npriority: ${task.meta.priority}\nmode: ${task.meta.mode}\ntags: ${task.meta.tags.join(", ")}${route ? `\n${route}` : ""}\n\n`;
+      const header = `# ${task.meta.title}\n\nid: ${task.id}\nstatus: ${task.status}\npriority: ${task.meta.priority}\nmode: ${task.meta.mode}\ntags: ${task.meta.tags.join(", ")}${route ? `\n${route}` : ""}\nfolder: ${task.path}\n\n`;
+      const body = [inlined, othersBlock].filter(Boolean).join("\n\n");
       const strategy = (await readStrategy(task.meta.mode)).trim();
       const strategyBlock = strategy
         ? `\n\n---\n\n## strategy for mode: ${task.meta.mode}\n\n${strategy}\n`
         : "";
-      return text(header + concat + strategyBlock);
+      return text(header + body + strategyBlock);
+    }
+    case "list_files": {
+      const id = str(args.id);
+      if (!id) throw new Error("id required");
+      const files = await listTaskFiles(id);
+      return text(
+        JSON.stringify(
+          files.map((f) => ({ name: f.name, kind: f.kind, mime: f.mime, size: f.size, path: f.path })),
+          null,
+          2,
+        ),
+      );
+    }
+    case "read_file": {
+      const id = str(args.id);
+      const filename = str(args.filename);
+      if (!id || !filename) throw new Error("id and filename required");
+      const file = await readTaskFile(id, filename);
+      const info = `${file.name} (${file.kind}, ${file.mime}, ${formatSize(file.size)})\npath: ${file.path}`;
+      if (file.kind === "image" && isInlineableImage(file.name)) {
+        if (file.size > MAX_INLINE_IMAGE_BYTES) {
+          return text(`${info}\n\nimage is too large to return inline; open it from the path above.`);
+        }
+        return {
+          content: [
+            { type: "text", text: info },
+            { type: "image", data: file.data.toString("base64"), mimeType: file.mime },
+          ],
+        };
+      }
+      if (file.kind === "text" || looksLikeText(file.data)) {
+        const truncated = file.size > MAX_TEXT_BYTES;
+        const body = file.data.subarray(0, MAX_TEXT_BYTES).toString("utf8");
+        return text(
+          truncated
+            ? `${body}\n\n[truncated: showing the first ${formatSize(MAX_TEXT_BYTES)} of ${formatSize(file.size)}; read the rest from ${file.path}]`
+            : body,
+        );
+      }
+      return text(`${info}\n\nbinary file; its contents can't be returned as text. Open it from the path above.`);
+    }
+    case "add_file": {
+      const id = str(args.id);
+      const sourcePath = str(args.source_path);
+      if (!id || !sourcePath) throw new Error("id and source_path required");
+      const resolved = path.isAbsolute(sourcePath)
+        ? sourcePath
+        : path.resolve(projectRoot(), sourcePath);
+      const added = await copyFileIntoTask(id, resolved, str(args.filename), {
+        overwrite: args.overwrite === true,
+        failIfExists: true,
+      });
+      return text(`added ${added.name} (${formatSize(added.size)})\npath: ${added.path}`);
     }
     case "create_task": {
       const title = str(args.title);

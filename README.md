@@ -77,10 +77,17 @@ Then ask your agent to *"work through the taskdir tasks"*.
     meta.toml           # title, created_at, priority, mode, tags, agent
     context.md          # what the task is about
     clarification.md    # an agent's question for you, and your answer
+    screenshot.png      # anything else you attach: images, logs, PDFs, …
 ```
 
 Each task is a folder. Copy it, grep it, diff it, or edit it by hand. The files
 are the source of truth, and the web UI and agents both read from them.
+
+**Attachments.** Drag files onto a task in the web UI (or drop them into the
+folder yourself) to attach them. Dropping onto the editor also inserts a link,
+and images render in the preview. `get_task` gives agents the full text of
+`context.md` and `plan.md` and lists every other file with its size, and they
+open what they need with `read_file`.
 
 ## Commands
 
@@ -89,10 +96,12 @@ Agents (and you) run these from the shell:
 | Command | What it does |
 | --- | --- |
 | `list_tasks [--status s] [--tag t] [--priority p]` | List tasks, optionally filtered |
-| `get_task <id>` | Show a task with all its files |
+| `get_task <id>` | Show a task: meta, `context.md`, `plan.md`, and a list of its other files |
 | `create_task --title "..." [--context ...] [--priority ...] [--mode ...] [--tags a,b] [--agent ...]` | Create a task |
 | `update_status <id> <status>` | Move a task to a new status |
 | `update_meta <id> [--title ...] [--priority ...] [--mode ...] [--tags a,b] [--agent ...]` | Edit a task's metadata |
+| `list_files <id>`, `read_file <id> <filename>` | List a task's files, or read one (images come back as images over MCP) |
+| `add_file <id> <source_path> [--filename ...] [--overwrite]` | Copy a file from disk into a task |
 | `append_to_file`, `create_file`, `rename_file`, `delete_file` | Work with a task's files |
 | `list_modes` | List the project's task modes |
 | `list_agents`, `register_agent`, `unregister_agent` | Manage the agent registry |

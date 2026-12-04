@@ -128,6 +128,39 @@
     @apply font-sans;
   }
 
+  /* Tailwind v4 dropped the pointer cursor on buttons; restore it for
+     everything clickable. Text fields keep the text cursor. */
+  button,
+  [role="button"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"],
+  [role="option"],
+  [role="tab"],
+  [role="switch"],
+  [role="checkbox"],
+  [role="radio"],
+  [role="combobox"],
+  select,
+  summary,
+  label[for],
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="file"],
+  input[type="submit"],
+  input[type="button"],
+  input[type="reset"],
+  input[type="range"],
+  input[type="color"],
+  a[href] {
+    cursor: pointer;
+  }
+  :disabled,
+  [aria-disabled="true"],
+  [data-disabled] {
+    cursor: not-allowed;
+  }
+
   /* sexier scrollbars: slim, transparent track, on-theme thumb */
   * {
     scrollbar-width: thin;

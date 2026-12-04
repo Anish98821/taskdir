@@ -1,7 +1,7 @@
 export { AppSidebar } from "./AppSidebar";
 export { DeleteTaskButton } from "./DeleteTaskButton";
 export { FileEditor } from "./FileEditor";
-export { FileTabs } from "./FileTabs";
+export { TaskFileList } from "./TaskFileList";
 export { Hotkeys } from "./Hotkeys";
 export { InProgressDots } from "./InProgressDots";
 export { MarkdownPreview } from "./MarkdownPreview";

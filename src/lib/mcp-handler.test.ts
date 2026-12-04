@@ -172,8 +172,14 @@ describe("handleRpc", () => {
       "ok",
     );
 
+    // Only context.md and plan.md are inlined; journal.md is listed and read
+    // on demand.
     const withJournal = textContent((await callTool("get_task", { id: "0001" })).result);
-    assert.match(withJournal, /## journal\.md\n\nhello/);
+    assert.match(withJournal, /- journal\.md \(markdown, 5 B\)/);
+    assert.equal(
+      textContent((await callTool("read_file", { id: "0001", filename: "journal.md" })).result),
+      "hello",
+    );
 
     assert.equal(
       textContent((await callTool("delete_file", { id: "0001", filename: "journal.md" })).result),

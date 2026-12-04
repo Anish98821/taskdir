@@ -34,6 +34,7 @@ import {
   SettingsItem,
   SettingsList,
   SettingsSection,
+  idMatchesName,
 } from "./shared";
 
 interface Props {
@@ -99,8 +100,7 @@ export function AgentsSettings({ config }: Props) {
       title="agents"
       description={
         <>
-          agents that can pick up tasks. they can also self-register via the{" "}
-          <code>register_agent</code> mcp tool.
+          agents that can pick up tasks. agents can also register themselves.
         </>
       }
       action={optimistic.agents.length > 0 ? addButton : undefined}
@@ -120,9 +120,11 @@ export function AgentsSettings({ config }: Props) {
                 <span className="truncate text-sm text-foreground">
                   {agent.name || agent.id}
                 </span>
-                <span className="truncate font-mono text-xs text-muted-foreground/70">
-                  {agent.id}
-                </span>
+                {agent.name && !idMatchesName(agent.name, agent.id) && (
+                  <span className="truncate font-mono text-xs text-muted-foreground/70">
+                    {agent.id}
+                  </span>
+                )}
               </div>
               <span className="hidden text-xs text-muted-foreground sm:inline">
                 {providerLabel(agent.provider)}
@@ -203,8 +205,7 @@ function AgentDialog({
           <DialogDescription>
             {initial ? (
               <>
-                stored in <code>.taskdir/agents.toml</code> as{" "}
-                <code>{initial.id}</code>.
+                id: <code>{initial.id}</code>
               </>
             ) : (
               "id is generated from the name."

@@ -74,6 +74,18 @@ export async function renameFileAction(
   refresh();
 }
 
+// Attachments keep whatever extension they're given (no ".md" appended).
+export async function renameAttachmentAction(
+  id: string,
+  oldName: string,
+  newName: string,
+): Promise<void> {
+  const next = newName.trim();
+  if (!next) throw new Error("filename required");
+  await renameFile(id, oldName, next);
+  refresh();
+}
+
 export async function deleteFileAction(id: string, filename: string): Promise<void> {
   await deleteFile(id, filename);
   refresh();

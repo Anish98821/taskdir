@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useState, useTransition } from "react";
 import { Eye, Pencil } from "lucide-react";
 import { saveFile } from "@/app/actions";
 import { Button } from "@/components/ui/button";
+import { CodeEditor } from "@/features/tasks/components/CodeEditor";
 import { InProgressDots } from "@/features/tasks/components/InProgressDots";
-import { MarkdownEditor } from "@/features/tasks/components/MarkdownEditor";
+import {
+  MarkdownEditor,
+  type DropFilesHandler,
+} from "@/features/tasks/components/MarkdownEditor";
 import { MarkdownPreview } from "@/features/tasks/components/MarkdownPreview";
-import { usePersistentState } from "@/hooks/use-persistent-state";
+import { useTaskUpload } from "@/features/tasks/components/TaskFileDrop";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -15,6 +19,9 @@ interface Props {
   filename: string;
   initialContent: string;
   initialMtimeMs: number;
+  // "text" edits a plain-text attachment (log, JSON, code): no markdown
+  // grammar, no preview.
+  variant?: "markdown" | "text";
 }
 
 interface Conflict {
@@ -22,15 +29,27 @@ interface Conflict {
   currentContent: string;
 }
 
-export function FileEditor({ taskId, filename, initialContent, initialMtimeMs }: Props) {
+export function FileEditor({
+  taskId,
+  filename,
+  initialContent,
+  initialMtimeMs,
+  variant = "markdown",
+}: Props) {
+  const isMarkdown = variant === "markdown";
+  // Inside a TaskFileDrop, files dropped on the editor are uploaded to the
+  // task and linked at the drop point.
+  const upload = useTaskUpload()?.upload;
+  const onDropFiles = useCallback<DropFilesHandler>(
+    (files) => (upload ? upload(files) : Promise.resolve([])),
+    [upload],
+  );
   const [value, setValue] = useState(initialContent);
   const [saved, setSaved] = useState(initialContent);
   const [baselineMtime, setBaselineMtime] = useState(initialMtimeMs);
   const [conflict, setConflict] = useState<Conflict | null>(null);
-  const [mode, setMode] = usePersistentState<"edit" | "preview">(
-    "fileEditor.mode",
-    "edit",
-  );
+  // Every file opens read-only; "edit" (or ⌘P) switches to the editor.
+  const [mode, setMode] = useState<"edit" | "preview">("preview");
   const [pending, startTransition] = useTransition();
 
   const dirty = value !== saved;
@@ -154,10 +173,31 @@ export function FileEditor({ taskId, filename, initialContent, initialMtimeMs }:
         </div>
       )}
       <div className="flex-1 overflow-auto">
-        {mode === "edit" ? (
-          <MarkdownEditor value={value} onChange={setValue} lineNumbers />
+        {mode === "preview" ? (
+          isMarkdown ? (
+            <MarkdownPreview content={value} taskId={taskId} />
+          ) : value.length === 0 ? (
+            <div className="p-6 text-muted-foreground">empty file.</div>
+          ) : (
+            <pre className="whitespace-pre-wrap break-words px-6 py-4 font-mono text-xs leading-5 text-foreground">
+              {value}
+            </pre>
+          )
+        ) : !isMarkdown ? (
+          <CodeEditor
+            value={value}
+            onChange={setValue}
+            height="100%"
+            className="h-full rounded-none border-0 bg-transparent focus-within:border-0 focus-within:ring-0"
+          />
         ) : (
-          <MarkdownPreview content={value} />
+          <MarkdownEditor
+            value={value}
+            onChange={setValue}
+            lineNumbers
+            onDropFiles={upload ? onDropFiles : undefined}
+            taskId={taskId}
+          />
         )}
       </div>
     </div>

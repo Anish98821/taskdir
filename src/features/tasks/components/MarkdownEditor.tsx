@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import CodeMirror, { EditorView } from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
@@ -42,33 +42,66 @@ function markdownLinks(paths: string[]): string {
   return paths.map((p) => `[${p}](${p})`).join("\n");
 }
 
-const fileDropExtension = EditorView.domEventHandlers({
-  drop(event, view) {
-    const dt = event.dataTransfer;
-    if (!dt) return false;
+// A markdown link target that survives spaces and parentheses in filenames.
+function linkTarget(name: string): string {
+  return /[\s()<>]/.test(name) ? `<${name}>` : name;
+}
 
-    let paths: string[] = [];
-    const uriList = dt.getData("text/uri-list");
-    if (uriList) paths = uriListToPaths(uriList);
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 
-    if (paths.length === 0 && dt.files && dt.files.length > 0) {
-      paths = Array.from(dt.files).map((f) => f.name);
-    }
+// Upload handler for files dragged in from the OS. Returns the names the
+// files were saved under (which may differ from the originals on clashes).
+export type DropFilesHandler = (files: File[]) => Promise<string[]>;
 
-    if (paths.length === 0) return false;
+function fileDropExtension(onDropFiles: DropFilesHandler | undefined) {
+  return EditorView.domEventHandlers({
+    drop(event, view) {
+      const dt = event.dataTransfer;
+      if (!dt) return false;
 
-    event.preventDefault();
-    const pos =
-      view.posAtCoords({ x: event.clientX, y: event.clientY }) ??
-      view.state.selection.main.head;
-    const insert = markdownLinks(paths);
-    view.dispatch({
-      changes: { from: pos, to: pos, insert },
-      selection: { anchor: pos + insert.length },
-    });
-    return true;
-  },
-});
+      let paths: string[] = [];
+      const uriList = dt.getData("text/uri-list");
+      if (uriList) paths = uriListToPaths(uriList);
+
+      const pos =
+        view.posAtCoords({ x: event.clientX, y: event.clientY }) ??
+        view.state.selection.main.head;
+
+      // Real files from the OS (no uri-list): store them in the task folder
+      // and link them by their stored name.
+      if (paths.length === 0 && dt.files && dt.files.length > 0 && onDropFiles) {
+        event.preventDefault();
+        const files = Array.from(dt.files);
+        void onDropFiles(files).then((names) => {
+          if (names.length === 0) return;
+          const insert = names
+            .map((n) => `${IMAGE_EXT.test(n) ? "!" : ""}[${n}](${linkTarget(n)})`)
+            .join("\n");
+          const at = Math.min(pos, view.state.doc.length);
+          view.dispatch({
+            changes: { from: at, to: at, insert },
+            selection: { anchor: at + insert.length },
+          });
+        });
+        return true;
+      }
+
+      if (paths.length === 0 && dt.files && dt.files.length > 0) {
+        paths = Array.from(dt.files).map((f) => f.name);
+      }
+
+      if (paths.length === 0) return false;
+
+      event.preventDefault();
+      const insert = markdownLinks(paths);
+      view.dispatch({
+        changes: { from: pos, to: pos, insert },
+        selection: { anchor: pos + insert.length },
+      });
+      return true;
+    },
+  });
+}
 
 const MENTION_TRIGGER = /(^|\s)#([\w./-]*)$/;
 
@@ -80,6 +113,10 @@ interface Props {
   editable?: boolean;
   height?: string;
   className?: string;
+  // When set, files dropped from the OS are uploaded through it and linked.
+  onDropFiles?: DropFilesHandler;
+  // The task being edited: its own files lead the # picker.
+  taskId?: string;
 }
 
 export function MarkdownEditor({
@@ -90,8 +127,12 @@ export function MarkdownEditor({
   editable = true,
   height = "100%",
   className,
+  onDropFiles,
+  taskId,
 }: Props) {
   const viewRef = useRef<EditorView | null>(null);
+  // Pass a stable onDropFiles (useCallback): a new one reconfigures the editor.
+  const dropExtension = useMemo(() => fileDropExtension(onDropFiles), [onDropFiles]);
   const [request, setRequest] = useState<MentionRequest | null>(null);
 
   const detectAndShow = (view: EditorView) => {
@@ -111,8 +152,14 @@ export function MarkdownEditor({
     setRequest({
       query,
       anchor: { x: coords.left, y: coords.bottom },
-      onSelect: (path) => {
-        const insert = `[${path}](${path})`;
+      taskId,
+      onSelect: (choice) => {
+        // Task files link by bare name (resolved against the task folder in
+        // the preview); images embed. Project files link by repo path.
+        const insert =
+          choice.source === "task"
+            ? `${choice.image ? "!" : ""}[${choice.path}](${linkTarget(choice.path)})`
+            : `[${choice.path}](${choice.path})`;
         viewRef.current?.dispatch({
           changes: { from: hashIdx, to: head, insert },
           selection: { anchor: hashIdx + insert.length },
@@ -146,7 +193,7 @@ export function MarkdownEditor({
           editorTheme,
           EditorView.lineWrapping,
           mentionWatcher,
-          fileDropExtension,
+          dropExtension,
         ]}
         basicSetup={{
           lineNumbers,

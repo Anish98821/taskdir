@@ -12,6 +12,15 @@ export const CANONICAL_FILES = ["context.md", "instructions.md", "clarification.
 // Everything else is created via "custom…".
 export const ADDABLE_FILES = ["context.md", "instructions.md"] as const;
 
+// Files whose full text get_task inlines. Every other file in the task folder
+// (other markdown, images, PDFs, folders, …) is listed by name and path so an
+// agent can open it on demand with read_file.
+export const INLINE_FILES = ["context.md", "plan.md"] as const;
+
+// Bookkeeping files taskdir owns. They are never listed as task files and
+// can't be overwritten, renamed or deleted through the file tools.
+export const RESERVED_FILES = ["status", "meta.toml"] as const;
+
 export type Priority = "low" | "med" | "high";
 export const PRIORITIES: Priority[] = ["low", "med", "high"];
 
@@ -45,6 +54,21 @@ export interface TaskFile {
   mtimeMs: number;
 }
 
+export type AttachmentKind = "image" | "text" | "pdf" | "folder" | "other";
+
+// A non-markdown entry in a task folder: a dropped image, a log, a PDF, a
+// sub-folder. Markdown files are TaskFiles (editable tabs) instead.
+export interface TaskAttachment {
+  name: string;
+  kind: AttachmentKind;
+  mime: string;
+  size: number;
+  mtimeMs: number;
+}
+
 export interface Task extends TaskSummary {
+  // Absolute path of the task folder on disk.
+  path: string;
   files: TaskFile[];
+  attachments: TaskAttachment[];
 }

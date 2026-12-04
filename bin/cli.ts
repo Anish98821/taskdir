@@ -275,10 +275,13 @@ Run any of these from the shell — see \`taskdir tools\` for the full list and 
 
 \`\`\`bash
 taskdir list_tasks [--status <s>] [--tag <t>] [--priority <p>]
-taskdir get_task <id>
+taskdir get_task <id>                      # meta + context.md + plan.md, lists other files
 taskdir create_task --title "..." [--context ...] [--mode ...] [--tags a,b] [--agent ...]
 taskdir update_status <id> <status>
 taskdir update_meta <id> [--title ...] [--priority ...] [--mode ...] [--tags a,b] [--agent ...]
+taskdir list_files <id>
+taskdir read_file <id> <filename>
+taskdir add_file <id> <source_path> [--filename ...] [--overwrite]
 taskdir append_to_file <id> <filename> <content>
 taskdir create_file <id> <filename>
 taskdir rename_file <id> <old_name> <new_name>
@@ -296,6 +299,9 @@ get_task(id)
 create_task({title, ...})
 update_status(id, status)
 update_meta(id, patch)
+list_files(id)
+read_file(id, filename)
+add_file(id, source_path, filename?, overwrite?)
 append_to_file(id, filename, content)
 create_file(id, filename)
 rename_file(id, old, new)
@@ -364,7 +370,7 @@ Set \`in_progress\` immediately when you start. Let the task's mode and its stra
 
 ## 5. Blocking
 
-Use \`blocked\` when you can't proceed without user input (ambiguous requirement, missing secret, destructive choice). Write the question into \`clarification.md\` via ${clarificationCall}.
+Use \`blocked\` when you can't proceed without user input (ambiguous requirement, missing secret, destructive choice). Write the question into \`clarification.md\` via ${clarificationCall}. When you pick a task back up after the user answers, read \`clarification.md\` with \`read_file\` — \`get_task\` only lists it.
 
 ## 6. Use the tool whenever it would help
 
@@ -384,7 +390,10 @@ tasks/
     plan.md
     clarification.md
     <anything>.md
+    <attachments>     # screenshots, logs, PDFs, … dropped in by the user or added with add_file
 \`\`\`
+
+\`get_task\` inlines only \`context.md\` and \`plan.md\`; every other file is listed under \`## other files\` with its size, along with the task's folder path. Open the ones relevant to your work with \`read_file\` (images come back as images). To attach something to a task — a screenshot, a log, a generated file — use \`add_file\`.
 
 ## 8. Don't fight the user
 
@@ -895,6 +904,9 @@ export const TASK_TOOL_NAMES = [
   "update_meta",
   "append_to_file",
   "create_file",
+  "list_files",
+  "read_file",
+  "add_file",
   "rename_file",
   "delete_file",
   "list_modes",
@@ -1048,10 +1060,24 @@ export async function runTaskCli(argv: string[]): Promise<void> {
       );
     }
 
+    // From the shell, a relative path means "relative to where I ran this",
+    // not the project root the tool would otherwise resolve against.
+    if (typeof args.source_path === "string" && !path.isAbsolute(args.source_path)) {
+      args.source_path = path.resolve(process.cwd(), args.source_path);
+    }
+
     const result = (await callTool(tool.name, args)) as {
-      content: { type: string; text: string }[];
+      content: { type: string; text?: string; mimeType?: string }[];
     };
-    const out = result.content.map((c) => c.text).join("\n");
+    // Image blocks (read_file on a picture) can't go to a terminal; the text
+    // block before them already carries the file's path.
+    const out = result.content
+      .map((c) =>
+        c.type === "text"
+          ? (c.text ?? "")
+          : `[${c.mimeType ?? c.type} not shown in the terminal; open the path above]`,
+      )
+      .join("\n");
     process.stdout.write(out.endsWith("\n") ? out : out + "\n");
   } catch (e) {
     process.stderr.write(

@@ -4,8 +4,11 @@ import {
   SERVER_INFO,
   type JsonRpcRequest,
 } from "../../lib/mcp-handler.ts";
+import { crossOriginResponse, isCrossOrigin } from "../../lib/same-origin.ts";
 
 export async function handleMcpPost(request: Request): Promise<Response> {
+  // A web page must not be able to drive the tools through the local server.
+  if (isCrossOrigin(request)) return crossOriginResponse();
   let body: JsonRpcRequest;
   try {
     body = (await request.json()) as JsonRpcRequest;

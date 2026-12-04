@@ -232,7 +232,9 @@ describe("task service filesystem API", () => {
     await assert.rejects(() => createFile("0001", "../notes.md"), /invalid filename/);
     await assert.rejects(() => appendToFile("0001", "notes.txt", "bad"), /invalid filename/);
     await assert.rejects(() => writeFile("0001", "nested/notes.md", "bad"), /invalid filename/);
-    await assert.rejects(() => renameFile("0001", "context.md", "notes.txt"), /invalid filename/);
+    // Renaming to another extension is allowed (attachments), escaping isn't.
+    await assert.rejects(() => renameFile("0001", "context.md", "../notes.md"), /invalid filename/);
+    await assert.rejects(() => renameFile("0001", "context.md", "meta.toml"), /invalid filename/);
     await assert.rejects(() => deleteFile("0001", "..\\notes.md"), /invalid filename/);
 
     const detail = await getTask("0001");

@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
   CANONICAL_FILES,
+  INLINE_FILES,
   MODES,
   PRIORITIES,
   STATUSES,
@@ -9,10 +10,12 @@ import {
   type Priority,
   type Status,
   type Task,
+  type TaskAttachment,
   type TaskFile,
   type TaskMeta,
   type TaskSummary,
 } from "./task-types.ts";
+import { kindFor, mimeFor } from "./tasks/file-kind.ts";
 import { fireHooks } from "./hooks.ts";
 import { DEFAULT_MODE_ID } from "./modes-types.ts";
 import { isConfiguredStatus } from "./statuses.ts";
@@ -20,14 +23,18 @@ import { parseFolderName, slugify, type ParsedFolder } from "./tasks/identity.ts
 import { parseMetaToml, stringifyMetaToml } from "./tasks/meta-toml.ts";
 import { ensureTasksDir, tasksDir } from "./tasks/paths.ts";
 import {
+  assertSafeAttachmentName,
   assertSafeFilename,
   isMode,
   isPriority,
+  isReservedFilename,
   isStatus,
+  sanitizeAttachmentName,
 } from "./tasks/validation.ts";
 
 export {
   CANONICAL_FILES,
+  INLINE_FILES,
   MODES,
   PRIORITIES,
   STATUSES,
@@ -35,6 +42,7 @@ export {
   type Priority,
   type Status,
   type Task,
+  type TaskAttachment,
   type TaskFile,
   type TaskMeta,
   type TaskSummary,
@@ -136,7 +144,7 @@ export async function getTask(id: string): Promise<Task | null> {
   const taskPath = path.join(dir, parsed.folder);
   const entries = await fs.readdir(taskPath, { withFileTypes: true });
   const mdNames = entries
-    .filter((e) => e.isFile() && e.name.endsWith(".md"))
+    .filter((e) => e.isFile() && isMarkdownName(e.name))
     .map((e) => e.name)
     .sort((a, b) => {
       const ai = FILE_ORDER.indexOf(a);
@@ -156,7 +164,200 @@ export async function getTask(id: string): Promise<Task | null> {
       return { name, content, mtimeMs: stat.mtimeMs };
     }),
   );
-  return { ...summary, files };
+  const attachments = await readAttachments(taskPath, entries);
+  return { ...summary, path: taskPath, files, attachments };
+}
+
+function isMarkdownName(name: string): boolean {
+  return name.endsWith(".md") && !name.startsWith(".");
+}
+
+// Everything in a task folder that isn't a markdown tab or taskdir's own
+// bookkeeping: dropped images, logs, PDFs, sub-folders.
+async function readAttachments(
+  taskPath: string,
+  entries: import("node:fs").Dirent[],
+): Promise<TaskAttachment[]> {
+  const candidates = entries.filter(
+    (e) =>
+      (e.isFile() || e.isDirectory()) &&
+      !e.name.startsWith(".") &&
+      !isReservedFilename(e.name) &&
+      !(e.isFile() && isMarkdownName(e.name)),
+  );
+  const out = await Promise.all(
+    candidates.map(async (e): Promise<TaskAttachment | null> => {
+      const stat = await fs.stat(path.join(taskPath, e.name)).catch(() => null);
+      if (!stat) return null;
+      const isDir = stat.isDirectory();
+      return {
+        name: e.name,
+        kind: isDir ? "folder" : kindFor(e.name),
+        mime: isDir ? "inode/directory" : mimeFor(e.name),
+        size: isDir ? 0 : stat.size,
+        mtimeMs: stat.mtimeMs,
+      };
+    }),
+  );
+  return out
+    .filter((a): a is TaskAttachment => a !== null)
+    .sort((a, b) =>
+      a.kind === "folder" && b.kind !== "folder"
+        ? 1
+        : b.kind === "folder" && a.kind !== "folder"
+          ? -1
+          : a.name.localeCompare(b.name),
+    );
+}
+
+async function taskPathById(id: string): Promise<string> {
+  const parsed = await findFolderById(id);
+  if (!parsed) throw new Error(`task not found: ${id}`);
+  return path.join(tasksDir(), parsed.folder);
+}
+
+export async function taskFolderPath(id: string): Promise<string> {
+  return taskPathById(id);
+}
+
+async function exists(p: string): Promise<boolean> {
+  return fs.stat(p).then(
+    () => true,
+    () => false,
+  );
+}
+
+// "shot.png" -> "shot (1).png", "shot (2).png", … until the name is free.
+async function uniqueName(dir: string, name: string): Promise<string> {
+  if (!(await exists(path.join(dir, name)))) return name;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  for (let i = 1; i < 10_000; i++) {
+    const candidate = `${stem} (${i})${ext}`;
+    if (!(await exists(path.join(dir, candidate)))) return candidate;
+  }
+  throw new Error(`could not find a free filename for ${name}`);
+}
+
+export interface AddedFile {
+  name: string;
+  path: string;
+  size: number;
+}
+
+export interface AddFileOptions {
+  // Replace a file of the same name instead of picking "name (1).ext".
+  overwrite?: boolean;
+  // Fail if the name is taken (instead of picking a free one).
+  failIfExists?: boolean;
+}
+
+// Writes bytes into a task folder under a sanitized version of `rawName`.
+// Used by web uploads (drag and drop) and the add_file tool.
+export async function addFile(
+  id: string,
+  rawName: string,
+  data: Uint8Array,
+  opts: AddFileOptions = {},
+): Promise<AddedFile> {
+  const dir = await taskPathById(id);
+  const safe = sanitizeAttachmentName(rawName);
+  assertSafeAttachmentName(safe);
+  const target = path.join(dir, safe);
+  if ((await exists(target)) && (await fs.stat(target)).isDirectory()) {
+    throw new Error(`a folder named ${safe} already exists in task ${id}`);
+  }
+  let name = safe;
+  if (!opts.overwrite) {
+    if (opts.failIfExists && (await exists(target))) {
+      throw new Error(`file already exists: ${safe} (pass overwrite to replace it)`);
+    }
+    name = await uniqueName(dir, safe);
+  }
+  const filePath = path.join(dir, name);
+  await fs.writeFile(filePath, data);
+  return { name, path: filePath, size: data.byteLength };
+}
+
+// Copies a file from anywhere on disk into a task folder.
+export async function copyFileIntoTask(
+  id: string,
+  sourcePath: string,
+  name?: string,
+  opts: AddFileOptions = {},
+): Promise<AddedFile> {
+  const stat = await fs.stat(sourcePath).catch(() => null);
+  if (!stat) throw new Error(`source file not found: ${sourcePath}`);
+  if (!stat.isFile()) throw new Error(`source is not a file: ${sourcePath}`);
+  const data = await fs.readFile(sourcePath);
+  return addFile(id, name?.trim() || path.basename(sourcePath), data, opts);
+}
+
+export interface TaskFileEntry extends TaskAttachment {
+  path: string;
+}
+
+// Every file and folder in a task (markdown included), for list_files.
+export async function listTaskFiles(id: string): Promise<TaskFileEntry[]> {
+  const dir = await taskPathById(id);
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const all = await Promise.all(
+    entries
+      .filter(
+        (e) =>
+          (e.isFile() || e.isDirectory()) &&
+          !e.name.startsWith(".") &&
+          !isReservedFilename(e.name),
+      )
+      .map(async (e): Promise<TaskFileEntry | null> => {
+        const p = path.join(dir, e.name);
+        const stat = await fs.stat(p).catch(() => null);
+        if (!stat) return null;
+        const isDir = stat.isDirectory();
+        return {
+          name: isDir ? `${e.name}/` : e.name,
+          kind: isDir ? "folder" : kindFor(e.name),
+          mime: isDir ? "inode/directory" : mimeFor(e.name),
+          size: isDir ? 0 : stat.size,
+          mtimeMs: stat.mtimeMs,
+          path: p,
+        };
+      }),
+  );
+  return all
+    .filter((f): f is TaskFileEntry => f !== null)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export interface TaskFileData {
+  name: string;
+  path: string;
+  kind: TaskAttachment["kind"];
+  mime: string;
+  size: number;
+  mtimeMs: number;
+  data: Buffer;
+}
+
+// Reads one file from a task folder. Rejects names that could escape it.
+export async function readTaskFile(id: string, filename: string): Promise<TaskFileData> {
+  assertSafeAttachmentName(filename);
+  const dir = await taskPathById(id);
+  const filePath = path.join(dir, filename);
+  const stat = await fs.stat(filePath).catch(() => null);
+  if (!stat) throw new Error(`file not found: ${filename}`);
+  if (!stat.isFile()) throw new Error(`not a file: ${filename}`);
+  const data = await fs.readFile(filePath);
+  return {
+    name: filename,
+    path: filePath,
+    kind: kindFor(filename),
+    mime: mimeFor(filename),
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    data,
+  };
 }
 
 async function nextId(dir: string): Promise<string> {
@@ -315,7 +516,8 @@ export async function writeFileChecked(
   content: string,
   baselineMtimeMs: number | null,
 ): Promise<WriteResult> {
-  assertSafeFilename(filename);
+  // Used by the web editor for markdown and text attachments alike.
+  assertSafeAttachmentName(filename);
   const parsed = await findFolderById(id);
   if (!parsed) throw new Error(`task not found: ${id}`);
   const filePath = path.join(tasksDir(), parsed.folder, filename);
@@ -344,19 +546,27 @@ export async function createFile(id: string, filename: string): Promise<void> {
   await fs.writeFile(filePath, "", { flag: "wx" });
 }
 
+// Works on any file in the task folder (markdown or attachment), never on
+// taskdir's own `status` / `meta.toml`.
 export async function renameFile(id: string, oldName: string, newName: string): Promise<void> {
-  assertSafeFilename(oldName);
-  assertSafeFilename(newName);
+  assertSafeAttachmentName(oldName);
+  assertSafeAttachmentName(newName);
   if (oldName === newName) return;
-  const parsed = await findFolderById(id);
-  if (!parsed) throw new Error(`task not found: ${id}`);
-  const dir = path.join(tasksDir(), parsed.folder);
-  await fs.rename(path.join(dir, oldName), path.join(dir, newName));
+  const dir = await taskPathById(id);
+  const target = path.join(dir, newName);
+  // A case-only rename is the same file on Windows/macOS; let it through.
+  if (oldName.toLowerCase() !== newName.toLowerCase() && (await exists(target))) {
+    throw new Error(`file already exists: ${newName}`);
+  }
+  await fs.rename(path.join(dir, oldName), target);
 }
 
 export async function deleteFile(id: string, filename: string): Promise<void> {
-  assertSafeFilename(filename);
-  const parsed = await findFolderById(id);
-  if (!parsed) throw new Error(`task not found: ${id}`);
-  await fs.unlink(path.join(tasksDir(), parsed.folder, filename));
+  assertSafeAttachmentName(filename);
+  const dir = await taskPathById(id);
+  const filePath = path.join(dir, filename);
+  const stat = await fs.stat(filePath).catch(() => null);
+  if (!stat) throw new Error(`file not found: ${filename}`);
+  if (stat.isDirectory()) throw new Error(`not a file: ${filename}`);
+  await fs.unlink(filePath);
 }

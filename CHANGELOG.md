@@ -2,6 +2,25 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **Attachments.** Tasks can hold any file, not just markdown. Drag files onto a task in the web UI (or use **+ → upload…**) to copy them into its folder. Images, text, PDFs, video and audio get a preview, and anything else can be downloaded. Dropping a file onto the markdown editor also inserts a link at the drop point, and images linked by filename render in the preview.
+- **`list_files`, `read_file`, `add_file` tools** (CLI and MCP). `read_file` returns text files as text and PNG/JPEG/GIF/WebP images as MCP image content. `add_file` copies a file from disk into a task.
+
+### Changed
+
+- **`get_task` inlines only `context.md` and `plan.md`.** Every other file (other markdown, attachments, folders) is listed with its size under `## other files`, and the output now includes the task's folder path. Agents read the rest on demand with `read_file`, which keeps large reports out of every `get_task`. The generated skill file says so, including reading `clarification.md` when resuming a blocked task.
+- **`rename_file` and `delete_file` work on any file in a task**, not just markdown. They never touch `status` or `meta.toml`, and `rename_file` no longer silently overwrites an existing file.
+
+- **Hooks run inline code or a project file.** In Settings → hooks a command hook is now either **inline** (a command or script typed in) or **file** (a script picked from the project with a search box, saved as `file = "…"` and run with `node`/`python`/`sh`/`powershell`/… by extension). Hooks now always run from the project root; previously, hooks fired from the web UI ran from the web server's folder, so relative paths broke.
+- **Hooks need a name and a single event.** The "every event" (`event = "*"`) option is gone. Existing `*` hooks load as one hook per event and keep firing as before; hooks without a name get one from their event and command. Both are written back that way on the next save.
+
+### Security
+
+- **The MCP HTTP endpoint and the new upload endpoint reject cross-origin browser requests.** Previously any web page could POST tool calls to a running `taskdir web`.
+
 ## 0.9.2 — 2026-11-16
 
 ### Fixed

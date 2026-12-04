@@ -162,31 +162,45 @@ UI (Settings → hooks) or edit `.taskdir/hooks.toml` directly:
 
 ```toml
 [[hook]]
-event = "task.status_changed"   # or "*" for every event
+name = "notify on status change"
+event = "task.status_changed"
 type = "command"
 command = "notify-send \"$TASKDIR_EVENT\""
 
 [[hook]]
-event = "*"
+name = "post new tasks"
+event = "task.created"
 type = "webhook"
 url = "https://example.com/taskdir"
 ```
 
-Events: `task.created`, `task.status_changed`, `task.updated`, `task.deleted`,
-`agent.registered`, `agent.unregistered`.
+Every hook has a `name` and exactly one `event`: `task.created`,
+`task.status_changed`, `task.updated`, `task.deleted`, `agent.registered` or
+`agent.unregistered`. To react to several events, add a hook for each. A hook
+written without a name gets one from its event and command (e.g.
+`task.created: notify.sh`), and an old `event = "*"` hook is loaded as one hook
+per event; both are saved that way the next time hooks are edited.
 
 - **command** hooks get the event JSON on stdin, plus `TASKDIR_EVENT` and
   `TASKDIR_*` env vars for each scalar payload field (e.g. `TASKDIR_ID`).
 - **webhook** hooks receive a JSON body `{ event, timestamp, data }`.
 
-A command hook can point at a command/file to run, or carry **inline code**
-directly. In the web UI (Settings → hooks) toggle "inline code" for a proper
-code editor; on disk it's a `script` block. The engine writes the script to a
-temp file and runs it, honoring a shebang (`#!/usr/bin/env node`, `#!/bin/bash`,
-…) cross-platform, or falling back to the platform shell:
+A command hook either runs **inline** code or a **file** from your project. Both
+run from the project root.
+
+- **inline**: type a shell command, or a whole script. On disk a one-liner is a
+  `command`; anything longer is a `script` block, which the engine writes to a
+  temp file and runs, honoring a shebang (`#!/usr/bin/env node`, `#!/bin/bash`,
+  …) cross-platform, or falling back to the platform shell.
+- **file**: pick a script from the project (Settings → hooks has a search box);
+  on disk it's `file = "scripts/notify.js"`. It runs with the interpreter its
+  extension implies: `node` for `.js`/`.mjs`/`.cjs`/`.ts`, `python` for `.py`,
+  `sh`/`bash` for `.sh`/`.bash`, `powershell` for `.ps1`, `ruby` for `.rb`;
+  anything else (e.g. `.cmd`, or an executable with a shebang) runs directly.
 
 ```toml
 [[hook]]
+name = "log new tasks"
 event = "task.created"
 type = "command"
 script = '''
@@ -200,7 +214,8 @@ or add `enabled = false` to its table. Hooks fire unless explicitly disabled:
 
 ```toml
 [[hook]]
-event = "*"
+name = "post new tasks"
+event = "task.created"
 type = "webhook"
 url = "https://example.com/taskdir"
 enabled = false                  # keeps the config, stops it firing

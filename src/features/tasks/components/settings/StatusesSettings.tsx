@@ -29,6 +29,7 @@ import {
   SettingsItem,
   SettingsList,
   SettingsSection,
+  idMatchesName,
 } from "./shared";
 
 interface Props {
@@ -89,8 +90,7 @@ export function StatusesSettings({ statuses }: Props) {
       title="statuses"
       description={
         <>
-          the workflow states a task moves through. stored in{" "}
-          <code>.taskdir/statuses.toml</code>; new tasks start as{" "}
+          the workflow states a task moves through. new tasks start as{" "}
           <code>pending</code>.
         </>
       }
@@ -115,9 +115,11 @@ export function StatusesSettings({ statuses }: Props) {
                   <span className="truncate text-sm text-foreground">
                     {status.label}
                   </span>
-                  <span className="truncate font-mono text-xs text-muted-foreground/70">
-                    {status.id}
-                  </span>
+                  {!idMatchesName(status.label, status.id) && (
+                    <span className="truncate font-mono text-xs text-muted-foreground/70">
+                      {status.id}
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-0.5">
                   <Button
@@ -194,8 +196,7 @@ function StatusDialog({
           <DialogDescription>
             {initial ? (
               <>
-                stored in <code>.taskdir/statuses.toml</code> as{" "}
-                <code>{initial.id}</code>.
+                id: <code>{initial.id}</code>
               </>
             ) : (
               "id is generated from the label."

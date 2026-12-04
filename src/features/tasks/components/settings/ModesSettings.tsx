@@ -29,6 +29,7 @@ import {
   SettingsItem,
   SettingsList,
   SettingsSection,
+  idMatchesName,
 } from "./shared";
 
 interface Props {
@@ -97,9 +98,8 @@ export function ModesSettings({ modes, strategies }: Props) {
       title="modes"
       description={
         <>
-          modes classify tasks (plan, bugfix, research, …). each can carry a{" "}
-          <strong>strategy</strong> — markdown agents receive via{" "}
-          <code>get_task</code>.
+          the kinds of work a task can be. each mode&apos;s strategy tells agents
+          how to approach it.
         </>
       }
       action={optimistic.length > 0 ? addButton : undefined}
@@ -124,9 +124,11 @@ export function ModesSettings({ modes, strategies }: Props) {
                   <span className="truncate text-sm text-foreground">
                     {mode.label}
                   </span>
-                  <span className="truncate font-mono text-xs text-muted-foreground/70">
-                    {mode.id}
-                  </span>
+                  {!idMatchesName(mode.label, mode.id) && (
+                    <span className="truncate font-mono text-xs text-muted-foreground/70">
+                      {mode.id}
+                    </span>
+                  )}
                 </div>
                 {hasStrategy && (
                   <Badge variant="outline" className="text-muted-foreground">
@@ -214,8 +216,7 @@ function ModeDialog({
           <DialogDescription>
             {initial ? (
               <>
-                stored in <code>.taskdir/modes.toml</code> as{" "}
-                <code>{initial.id}</code>.
+                id: <code>{initial.id}</code>
               </>
             ) : (
               "id is generated from the label."

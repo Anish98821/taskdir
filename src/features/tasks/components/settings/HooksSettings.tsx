@@ -27,6 +27,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { PickerDropdown } from "@/components/ui/picker-dropdown";
 import { CodeEditor } from "@/features/tasks/components/CodeEditor";
+import { ProjectFilePicker } from "@/features/tasks/components/settings/ProjectFilePicker";
 import { InProgressDots } from "@/features/tasks/components/InProgressDots";
 import {
   HOOK_EVENT_CHOICES,
@@ -55,11 +56,12 @@ type DialogState =
   | { kind: "edit"; index: number }
   | null;
 
-type CmdMode = "file" | "inline";
-const CMD_MODES: readonly CmdMode[] = ["file", "inline"];
+// inline: a command or script typed here. file: a script picked from the project.
+type CmdMode = "inline" | "file";
+const CMD_MODES: readonly CmdMode[] = ["inline", "file"];
 
 function eventLabel(event: Hook["event"]): string {
-  return event === "*" ? "every event" : event;
+  return event;
 }
 
 export function HooksSettings({ config }: Props) {
@@ -121,8 +123,7 @@ export function HooksSettings({ config }: Props) {
       title="hooks"
       description={
         <>
-          run a shell command or POST a webhook on task events. stored in{" "}
-          <code>.taskdir/hooks.toml</code>.
+          run a script or call a webhook when something happens to a task.
         </>
       }
       action={optimistic.length > 0 ? addButton : undefined}
@@ -156,11 +157,9 @@ export function HooksSettings({ config }: Props) {
                   )}
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                    {hook.name && (
-                      <span className="truncate text-sm text-foreground">
-                        {hook.name}
-                      </span>
-                    )}
+                    <span className="truncate text-sm text-foreground">
+                      {hook.name}
+                    </span>
                     <Badge variant="outline" className="text-muted-foreground">
                       on {eventLabel(hook.event)}
                     </Badge>
@@ -256,29 +255,35 @@ function HookDialog({
   onSubmit: (hook: Hook) => void;
 }) {
   const [name, setName] = useState(initial?.name ?? "");
-  const [event, setEvent] = useState<Hook["event"]>(initial?.event ?? "*");
+  const [event, setEvent] = useState<Hook["event"]>(initial?.event ?? HOOK_EVENT_CHOICES[0]);
   const [type, setType] = useState<HookType>(initial?.type ?? "command");
-  const [command, setCommand] = useState(initial?.command ?? "");
-  const [script, setScript] = useState(initial?.script ?? "");
+  // Inline mode edits one text: a saved script, or a legacy one-line command.
+  const [script, setScript] = useState(initial?.script ?? initial?.command ?? "");
+  const [file, setFile] = useState(initial?.file ?? "");
   const [url, setUrl] = useState(initial?.url ?? "");
   // For command hooks, choose between pointing at a file/command to run and
   // writing inline code. Seed from whichever the hook already carries.
   const [cmdMode, setCmdMode] = useState<CmdMode>(
-    initial?.script?.trim() ? "inline" : "file",
+    initial?.file?.trim() ? "file" : "inline",
   );
 
   const target =
-    type === "webhook" ? url : cmdMode === "inline" ? script : command;
-  const canSave = target.trim().length > 0 && !pending;
+    type === "webhook" ? url : cmdMode === "inline" ? script : file;
+  const canSave = name.trim().length > 0 && target.trim().length > 0 && !pending;
 
   const build = (): Hook => {
-    const hook: Hook = { event, type };
-    const trimmedName = name.trim();
-    if (trimmedName) hook.name = trimmedName;
+    const hook: Hook = { event, type, name: name.trim() };
     if (type === "command") {
-      // Keep exactly one of script/command so the two modes never collide.
-      if (cmdMode === "inline") hook.script = script;
-      else hook.command = command.trim();
+      if (cmdMode === "file") {
+        hook.file = file.trim();
+      } else {
+        // A one-liner without a shebang is stored as a plain command so it
+        // runs exactly like a shell command; anything longer is a script.
+        const text = script.trim();
+        const oneLine = !text.includes("\n") && !text.startsWith("#!");
+        if (oneLine) hook.command = text;
+        else hook.script = script;
+      }
     } else {
       hook.url = url.trim();
     }
@@ -300,8 +305,10 @@ function HookDialog({
             if (canSave) onSubmit(build());
           }}
         >
-          <FormField label="name (optional)">
+          <FormField label="name">
             <Input
+              required
+              autoFocus={!initial}
               value={name}
               onChange={(e) => setName(e.currentTarget.value)}
               disabled={pending}
@@ -366,8 +373,8 @@ function HookDialog({
               label="run"
               hint={
                 cmdMode === "inline"
-                  ? "inline code — add a shebang (e.g. #!/usr/bin/env node) or it runs in the platform shell."
-                  : "a shell command or path to a script. runs with the event JSON on stdin and TASKDIR_* env vars."
+                  ? "a shell command, or a script: start it with a shebang (e.g. #!/usr/bin/env node) to pick the language."
+                  : "runs from the project root with node, python, sh, powershell… picked by extension."
               }
             >
               <div className="flex flex-col gap-2">
@@ -395,7 +402,7 @@ function HookDialog({
                         )}
                       >
                         <ModeIcon className="size-3.5" aria-hidden />
-                        {m === "file" ? "command / file" : "inline code"}
+                        {m === "file" ? "file" : "inline"}
                       </button>
                     );
                   })}
@@ -404,15 +411,14 @@ function HookDialog({
                   <CodeEditor
                     value={script}
                     onChange={setScript}
-                    placeholder={"#!/usr/bin/env bash\nnotify-send \"$TASKDIR_EVENT\""}
+                    placeholder={'notify-send "$TASKDIR_EVENT"\n\n(or a whole script, starting with e.g. #!/usr/bin/env node)'}
                   />
                 ) : (
-                  <Input
-                    value={command}
-                    onChange={(e) => setCommand(e.currentTarget.value)}
+                  <ProjectFilePicker
+                    value={file}
+                    onChange={setFile}
                     disabled={pending}
-                    placeholder='e.g. notify-send "$TASKDIR_EVENT"'
-                    className="font-mono"
+                    placeholder="search for a script, e.g. scripts/notify.js"
                   />
                 )}
               </div>

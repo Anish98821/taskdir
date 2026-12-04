@@ -104,3 +104,10 @@ export function FormField({
     </div>
   );
 }
+
+// True when an id is just its display name in slug form ("In progress" ->
+// "in_progress", "Claude Code" -> "claude-code"), so listing both repeats it.
+export function idMatchesName(name: string, id: string): boolean {
+  const norm = (v: string) => v.trim().toLowerCase().replace(/[\s_-]+/g, "_");
+  return norm(name) === norm(id);
+}

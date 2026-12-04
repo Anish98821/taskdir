@@ -4,12 +4,14 @@
 // Config lives in `.taskdir/hooks.toml` as an array of `[[hook]]` tables:
 //
 //   [[hook]]
-//   event = "task.status_changed"   # or "*" for every event
+//   name = "notify on status change"
+//   event = "task.status_changed"
 //   type = "command"                 # command | webhook
 //   command = "notify-send \"$TASKDIR_EVENT\""
 //
 //   [[hook]]
-//   event = "*"
+//   name = "post new tasks"
+//   event = "task.created"
 //   type = "webhook"
 //   url = "https://example.com/taskdir"
 //
@@ -24,6 +26,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  defaultHookName,
   HOOK_EVENTS,
   isHookEnabled,
   isHookEvent,
@@ -70,19 +73,32 @@ function quoteValue(value: string): string {
 
 export function parseHooksToml(src: string): HooksConfig {
   const hooks: Hook[] = [];
-  let current: Partial<Hook> | null = null;
+  // `event` is read as a raw string: legacy configs may hold "*".
+  let current: (Partial<Omit<Hook, "event">> & { event?: string }) | null = null;
   const flush = () => {
     if (!current) return;
     const event = current.event;
     const type = current.type;
-    if ((event === "*" || (event && isHookEvent(event))) && (type === "command" || type === "webhook")) {
-      hooks.push({
-        event,
+    if (!(type === "command" || type === "webhook")) {
+      current = null;
+      return;
+    }
+    // A legacy `event = "*"` hook becomes one hook per event, so it keeps
+    // firing exactly as before; the next save writes them out individually.
+    const events: HookEvent[] =
+      event === "*" ? [...HOOK_EVENTS] : event && isHookEvent(event) ? [event] : [];
+    for (const ev of events) {
+      const base = {
+        event: ev,
         type,
+        ...(current.file ? { file: current.file } : {}),
         ...(current.command ? { command: current.command } : {}),
         ...(current.script ? { script: current.script } : {}),
         ...(current.url ? { url: current.url } : {}),
-        ...(current.name ? { name: current.name } : {}),
+      };
+      hooks.push({
+        ...base,
+        name: current.name?.trim() || defaultHookName(base),
         ...(current.enabled === false ? { enabled: false } : {}),
       });
     }
@@ -123,9 +139,10 @@ export function parseHooksToml(src: string): HooksConfig {
     }
     const value = parseStringValue(rawValue);
     if (value === null) continue;
-    if (key === "event") current.event = value as HookEvent | "*";
+    if (key === "event") current.event = value;
     else if (key === "type") current.type = value as HookType;
     else if (key === "command") current.command = value;
+    else if (key === "file") current.file = value;
     else if (key === "script") current.script = value;
     else if (key === "url") current.url = value;
     else if (key === "name") current.name = value;
@@ -145,11 +162,12 @@ export function stringifyHooksToml(config: HooksConfig): string {
   const blocks = config.hooks.map((h) => {
     const lines = [`[[hook]]`, `event = ${quoteValue(h.event)}`, `type = ${quoteValue(h.type)}`];
     if (h.type === "command") {
-      if (h.script) lines.push(`script = ${tomlValue(h.script)}`);
+      if (h.file) lines.push(`file = ${quoteValue(h.file)}`);
+      else if (h.script) lines.push(`script = ${tomlValue(h.script)}`);
       else if (h.command) lines.push(`command = ${tomlValue(h.command)}`);
     }
     if (h.type === "webhook" && h.url) lines.push(`url = ${quoteValue(h.url)}`);
-    if (h.name) lines.push(`name = ${quoteValue(h.name)}`);
+    lines.push(`name = ${quoteValue(h.name?.trim() || defaultHookName(h))}`);
     if (h.enabled === false) lines.push(`enabled = false`);
     return lines.join("\n");
   });
@@ -157,14 +175,16 @@ export function stringifyHooksToml(config: HooksConfig): string {
 }
 
 function normalizeHook(h: Hook): Hook | null {
-  const validEvent = h.event === "*" || isHookEvent(h.event);
+  const validEvent = isHookEvent(h.event);
   if (!validEvent) return null;
   const extra = {
-    ...(h.name?.trim() ? { name: h.name.trim() } : {}),
+    name: h.name?.trim() || defaultHookName(h),
     ...(h.enabled === false ? { enabled: false as const } : {}),
   };
   if (h.type === "command") {
-    // Inline script wins over a command string; keep only one on disk.
+    // Keep exactly one of file / script / command on disk (in that order).
+    const file = h.file?.trim();
+    if (file) return { event: h.event, type: "command", file, ...extra };
     const script = h.script;
     if (script && script.trim()) {
       return { event: h.event, type: "command", script, ...extra };
@@ -245,10 +265,32 @@ async function stageScript(
   return { command, cleanup };
 }
 
+// Interpreters for a `file` hook, by extension. Anything else is run directly
+// (so it needs its own shebang + exec bit on POSIX, or a Windows association).
+const FILE_RUNNERS: Record<string, string> = {
+  ".js": "node",
+  ".mjs": "node",
+  ".cjs": "node",
+  ".ts": "node",
+  ".py": process.platform === "win32" ? "python" : "python3",
+  ".sh": "sh",
+  ".bash": "bash",
+  ".ps1": "powershell -NoProfile -ExecutionPolicy Bypass -File",
+  ".rb": "ruby",
+};
+
+function fileCommand(file: string): string {
+  const abs = path.isAbsolute(file) ? file : path.join(projectRoot(), file);
+  const runner = FILE_RUNNERS[path.extname(abs).toLowerCase()];
+  return runner ? `${runner} "${abs}"` : `"${abs}"`;
+}
+
 async function runCommand(hook: Hook, payload: HookPayload): Promise<void> {
   let commandStr: string;
   let cleanup: (() => void) | undefined;
-  if (hook.script?.trim()) {
+  if (hook.file?.trim()) {
+    commandStr = fileCommand(hook.file.trim());
+  } else if (hook.script?.trim()) {
     ({ command: commandStr, cleanup } = await stageScript(hook.script));
   } else if (hook.command) {
     commandStr = hook.command;
@@ -266,6 +308,9 @@ async function runCommand(hook: Hook, payload: HookPayload): Promise<void> {
     };
     const child = spawn(commandStr, {
       shell: true,
+      // Relative paths in commands and files mean the project, wherever the
+      // process (CLI, MCP server, web server) happens to run from.
+      cwd: projectRoot(),
       stdio: ["pipe", "ignore", "ignore"],
       env: {
         ...process.env,
@@ -339,7 +384,7 @@ export async function fireHooks(
     return;
   }
   const matching = config.hooks.filter(
-    (h) => isHookEnabled(h) && (h.event === event || h.event === "*"),
+    (h) => isHookEnabled(h) && h.event === event,
   );
   if (matching.length === 0) return;
   const payload: HookPayload = {

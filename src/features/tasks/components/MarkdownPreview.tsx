@@ -1,13 +1,17 @@
 "use client";
 
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { resolveTaskRelativeUrl } from "@/features/tasks/services/taskFileClient";
 
 interface Props {
   content: string;
+  // When set, bare filenames in links and images (e.g. ![](shot.png)) point
+  // at that file in the task folder.
+  taskId?: string;
 }
 
-export function MarkdownPreview({ content }: Props) {
+export function MarkdownPreview({ content, taskId }: Props) {
   if (!content.trim()) {
     return (
       <div className="p-6 text-muted-foreground">empty file.</div>
@@ -17,6 +21,10 @@ export function MarkdownPreview({ content }: Props) {
     <div className="markdown-preview prose-mono px-6 py-4 text-sm leading-6">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={(url) =>
+          (taskId ? resolveTaskRelativeUrl(taskId, url) : null) ??
+          defaultUrlTransform(url)
+        }
         components={{
           h1: (props) => (
             <h1 className="mt-4 mb-3 text-lg font-semibold text-foreground" {...props} />
@@ -63,6 +71,14 @@ export function MarkdownPreview({ content }: Props) {
             />
           ),
           hr: () => <hr className="my-4 border-border" />,
+          img: ({ alt, ...props }) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              alt={alt ?? ""}
+              className="my-3 max-h-[480px] max-w-full rounded border border-border"
+              {...props}
+            />
+          ),
           table: (props) => (
             <table className="my-3 border-collapse text-xs" {...props} />
           ),

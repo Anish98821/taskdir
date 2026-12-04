@@ -8,13 +8,21 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { FileText, Search } from "lucide-react";
+import { FileImage, FileText, Loader2, Paperclip, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
+
+// A pick from the # picker: a file in the current task's folder (linked by
+// bare name) or a project file (linked by its repo-relative path).
+export type MentionChoice =
+  | { source: "task"; path: string; image: boolean }
+  | { source: "project"; path: string };
 
 export interface MentionRequest {
   query: string;
   anchor: { x: number; y: number };
-  onSelect: (path: string) => void;
+  // When set, that task's own files are listed first.
+  taskId?: string;
+  onSelect: (choice: MentionChoice) => void;
   onCancel: () => void;
 }
 
@@ -46,7 +54,7 @@ function PickerBody({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(request.query);
-  const [results, setResults] = useState<string[]>([]);
+  const [results, setResults] = useState<MentionChoice[]>([]);
   const [active, setActive] = useState(0);
   const [loading, setLoading] = useState(false);
 
@@ -61,16 +69,27 @@ function PickerBody({
     setLoading(true);
     const id = setTimeout(async () => {
       try {
+        const taskParam = request.taskId
+          ? `&task=${encodeURIComponent(request.taskId)}`
+          : "";
         const res = await fetch(
-          `/api/files?q=${encodeURIComponent(query)}`,
+          `/api/files?q=${encodeURIComponent(query)}${taskParam}`,
           { signal: ctrl.signal, cache: "no-store" },
         );
         if (!res.ok) {
           setResults([]);
           return;
         }
-        const body = (await res.json()) as { files?: string[] };
-        setResults(body.files ?? []);
+        const body = (await res.json()) as {
+          files?: string[];
+          taskFiles?: { name: string; image: boolean }[];
+        };
+        setResults([
+          ...(body.taskFiles ?? []).map(
+            (f): MentionChoice => ({ source: "task", path: f.name, image: f.image }),
+          ),
+          ...(body.files ?? []).map((p): MentionChoice => ({ source: "project", path: p })),
+        ]);
         setActive(0);
       } catch {
         // aborted or network error
@@ -82,7 +101,7 @@ function PickerBody({
       clearTimeout(id);
       ctrl.abort();
     };
-  }, [query]);
+  }, [query, request.taskId]);
 
   const cancel = useCallback(() => {
     request.onCancel();
@@ -90,8 +109,8 @@ function PickerBody({
   }, [request, setRequest]);
 
   const pick = useCallback(
-    (path: string) => {
-      request.onSelect(path);
+    (choice: MentionChoice) => {
+      request.onSelect(choice);
       setRequest(null);
     },
     [request, setRequest],
@@ -123,7 +142,7 @@ function PickerBody({
           <input
             ref={inputRef}
             value={query}
-            placeholder="search project files…"
+            placeholder={request.taskId ? "search task & project files…" : "search project files…"}
             onChange={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
@@ -145,39 +164,63 @@ function PickerBody({
             aria-label="file query"
           />
           {loading && (
-            <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
-              …
-            </span>
+            <Loader2
+              className="size-3 animate-spin text-muted-foreground/70"
+              aria-label="searching"
+            />
           )}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {results.length === 0 ? (
-            <p className="px-3 py-2 text-xs text-muted-foreground/60">
-              {loading ? "searching…" : "no matches"}
+            <p className="flex items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground/60">
+              {loading ? (
+                <>
+                  <Loader2 className="size-3 animate-spin" aria-hidden />
+                  searching…
+                </>
+              ) : (
+                "no matches"
+              )}
             </p>
           ) : (
             <ul className="py-0.5">
-              {results.map((path, i) => (
-                <li key={path}>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      pick(path);
-                    }}
-                    onMouseEnter={() => setActive(i)}
-                    className={cn(
-                      "flex w-full items-center gap-2 px-2 py-1 text-left text-xs",
-                      i === active
-                        ? "bg-accent/60 text-foreground"
-                        : "text-muted-foreground hover:text-foreground",
+              {results.map((choice, i) => {
+                const prev = results[i - 1];
+                const startsSection = request.taskId && (!prev || prev.source !== choice.source);
+                const Icon =
+                  choice.source === "task" ? (choice.image ? FileImage : Paperclip) : FileText;
+                return (
+                  <li key={`${choice.source}:${choice.path}`}>
+                    {startsSection && (
+                      <div
+                        className={cn(
+                          "px-2 pb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground/60",
+                          i === 0 ? "pt-1" : "mt-1 border-t border-border pt-1.5",
+                        )}
+                      >
+                        {choice.source === "task" ? "this task" : "project"}
+                      </div>
                     )}
-                  >
-                    <FileText className="size-3 shrink-0 opacity-70" aria-hidden />
-                    <span className="truncate font-mono">{path}</span>
-                  </button>
-                </li>
-              ))}
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        pick(choice);
+                      }}
+                      onMouseEnter={() => setActive(i)}
+                      className={cn(
+                        "flex w-full items-center gap-2 px-2 py-1 text-left text-xs",
+                        i === active
+                          ? "bg-accent/60 text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <Icon className="size-3 shrink-0 opacity-70" aria-hidden />
+                      <span className="truncate font-mono">{choice.path}</span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

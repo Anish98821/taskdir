@@ -73,7 +73,7 @@ Use `blocked` when you genuinely can't proceed without user input:
 - A secret/credential you don't have.
 - A destructive choice you shouldn't make alone (deleting production data, force-pushing, schema-changing migrations).
 
-Write your blocking question into `clarification.md` via `taskdir append_to_file <id> clarification.md "<your question>"` (the file is created if missing). When the user replies, they'll add the answer and flip status back to `in_progress`.
+Write your blocking question into `clarification.md` via `taskdir append_to_file <id> clarification.md "<your question>"` (the file is created if missing). When the user replies, they'll add the answer and flip status back to `in_progress`. When you resume, read `clarification.md` with `taskdir read_file <id> clarification.md`, because `get_task` only lists it.
 
 ## 6. Use the tool whenever it would help
 
@@ -94,7 +94,10 @@ tasks/
     plan.md          # optional, your plan for plan-modes
     clarification.md # optional, questions for the user
     <anything>.md    # extra notes/scratch (e.g. a report.md if useful)
+    <attachments>    # screenshots, logs, PDFs, … dropped in by the user or added with add_file
 ```
+
+`get_task` inlines only `context.md` and `plan.md`. Every other file is listed under `## other files` with its size, along with the task's folder path. Open the ones relevant to your work with `read_file` (images come back as images). To attach something to a task (a screenshot, a log, a generated file), use `add_file`.
 
 Folder name is `<padded-id>-<slug>` — you don't pick this, `create_task` does.
 
@@ -108,10 +111,13 @@ Run any of these from the shell — see `taskdir tools` for the full list and `t
 
 ```bash
 taskdir list_tasks [--status <s>] [--tag <t>] [--priority <p>]
-taskdir get_task <id>                      # concatenated markdown + meta
+taskdir get_task <id>                      # meta + context.md + plan.md, lists other files
 taskdir create_task --title "..." [--context ...] [--mode ...] [--tags a,b] [--agent ...]
 taskdir update_status <id> <status>
 taskdir update_meta <id> [--title ...] [--priority ...] [--mode ...] [--tags a,b] [--agent ...]
+taskdir list_files <id>
+taskdir read_file <id> <filename>
+taskdir add_file <id> <source_path> [--filename ...] [--overwrite]
 taskdir append_to_file <id> <filename> <content>
 taskdir create_file <id> <filename>
 taskdir rename_file <id> <old_name> <new_name>
